@@ -4,41 +4,35 @@ import {useNavigation} from '@react-navigation/native';
 import type {NativeStackNavigationProp} from '@react-navigation/native-stack';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 
-type RootStackParamList = {TicketDetail: {vc: any}};
+import type {RootStackParamList} from '../../types/navigation';
+import {readTicket, ticketTitle} from '../../utils/VCVP/ticket';
+import {purchaserOf, roleLabel} from '../../utils/VCVP/purchaser';
 
+// 26.12.16 수정 ==> 카드 배지에 대표/동반 역할 표시
 interface VCProps {
   vc: any;
   index?: number;
   isDeleteMode?: boolean;
-  onDeletePress?: (ticketNumber: string) => void;
+  onDeletePress?: () => void;
 }
 
 const VCcard = ({vc, index, isDeleteMode = false, onDeletePress}: VCProps) => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
-  const subject = vc?.credentialSubject;
-  const ticketNumber = subject?.ticketNumber;
-
-  const ownerIds = Array.isArray(subject?.underName)
-    ? subject.underName.map((u: any) => u?.name ?? u?.id).filter(Boolean)
-    : subject?.underName?.name ?? subject?.underName?.id
-    ? [subject?.underName?.name ?? subject?.underName?.id]
-    : [];
-
-  const ownerLabel =
-    ownerIds.length === 0
-      ? '본인'
-      : ownerIds.length === 1
-      ? ownerIds[0]
-      : `${ownerIds[0]} 외 ${ownerIds.length - 1}명`;
+  const ticket = readTicket(vc);
+  if (!ticket) {
+    return null;
+  }
+  const {ownerDid, ticketNumber} = ticket;
+  const buyer = purchaserOf(ticket);
 
   const handlePress = () => {
-    if (isDeleteMode && onDeletePress && ticketNumber) {
-      onDeletePress(ticketNumber);
-    } else {
-      navigation.navigate('TicketDetail', {vc});
+    if (isDeleteMode) {
+      onDeletePress?.();
+      return;
     }
+    navigation.navigate('TicketDetail', {vc});
   };
 
   return (
@@ -50,7 +44,7 @@ const VCcard = ({vc, index, isDeleteMode = false, onDeletePress}: VCProps) => {
         {/* 카드 상단 헤더 */}
         <View style={styles.cardHeader}>
           <View style={styles.badge}>
-            <Text style={styles.badgeText}>VALID TICKET</Text>
+            <Text style={styles.badgeText}>{roleLabel(buyer.role)}</Text>
           </View>
           {index !== undefined && (
             <Text style={styles.ticketIndex}>
@@ -61,7 +55,7 @@ const VCcard = ({vc, index, isDeleteMode = false, onDeletePress}: VCProps) => {
 
         {/* 메인 이벤트 이름 */}
         <Text style={styles.eventName} numberOfLines={1}>
-          {subject?.issuedBy?.name ?? '공연/이벤트 티켓'}
+          {ticketTitle(ticket)}
         </Text>
 
         {/* 정보 그리드 */}
@@ -72,7 +66,7 @@ const VCcard = ({vc, index, isDeleteMode = false, onDeletePress}: VCProps) => {
             </Text>
 
             <Text style={styles.value} numberOfLines={1} ellipsizeMode="middle">
-              {ownerLabel}
+              {ownerDid}
             </Text>
           </View>
 

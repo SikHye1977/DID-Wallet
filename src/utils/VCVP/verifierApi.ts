@@ -4,8 +4,10 @@ export interface RequestObjectBody {
   holderDid: string;
 }
 
+// 26.12.16 수정 ==> role 확인
 export interface RequestObjectResponse {
-  presenterRole: string;
+  presenterRole?: string;
+  role?: string;
   schemaURL: string;
   presentationSubmissionURL: string;
 }

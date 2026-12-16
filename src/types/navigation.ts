@@ -4,7 +4,7 @@ import {BottomTabNavigationProp} from '@react-navigation/bottom-tabs';
 
 // 1. 하단 탭 내비게이터 파라미터 타입
 export type MainTabParamList = {
-  Home: {targetUrl?: string} | undefined; // 👈 targetUrl을 받아들일 수 있도록 수정
+  Home: undefined; // 👈 targetUrl을 받아들일 수 있도록 수정 // 26.12.16 수정 ==> targetUrl 수신 분리
   // 26.12.16 수정 == 화면별로 받을 수 있는 값 제한
   Camera: undefined;
   Profile: undefined;

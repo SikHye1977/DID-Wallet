@@ -17,6 +17,7 @@ import {
 
 import {setItem} from '../utils/storage/AsyncStorage';
 import {navigationRef} from '../navigation/navigationRef';
+import {enqueueVcRequest} from '../store/useVcRequests';
 
 const FCM_TOKEN_KEY = 'fcmToken';
 
@@ -52,27 +53,33 @@ export const useFcmNotification = () => {
   /**
    * FCM data의 target_url 처리
    */
-  const handleNotification = (remoteMessage: any) => {
-    const targetUrl = remoteMessage?.data?.target_url;
-
-    console.log('🎯 [FCM] target_url 존재:', !!targetUrl);
-
-    if (!targetUrl) {
-      return;
-    }
-
-    if (navigationRef.isReady()) {
-      navigationRef.navigate('MainTabs', {
-        screen: 'Home',
-        params: {
-          targetUrl,
-        },
-      });
-    }
-  };
-
   useEffect(() => {
     const messaging = getMessaging();
+    let active = true;
+    let homePending = false;
+
+    const openHome = () => {
+      if (active && homePending && navigationRef.isReady()) {
+        homePending = false;
+        navigationRef.navigate('MainTabs', {screen: 'Home'});
+      }
+    };
+    const unsubscribeReady = navigationRef.addListener('ready', openHome);
+
+    const handleNotification = (remoteMessage: {
+      data?: {[key: string]: unknown};
+      messageId?: string;
+    }) => {
+      const url = remoteMessage.data?.target_url;
+      if (!active || typeof url !== 'string') {
+        return;
+      }
+      if (enqueueVcRequest(url, remoteMessage.messageId)) {
+        // 앱이 완전히 열리기 전에 도착한 발급 요청도 유지한다.
+        homePending = true;
+        openHome();
+      }
+    };
 
     /**
      * ======================================================
@@ -219,6 +226,8 @@ export const useFcmNotification = () => {
     const unsubscribeOnMessage = onMessage(messaging, async remoteMessage => {
       console.log('📩 [FCM] Foreground 메시지 수신');
 
+      let confirmed = false;
+
       Alert.alert(
         remoteMessage.notification?.title ?? 'VC 알림',
 
@@ -231,7 +240,12 @@ export const useFcmNotification = () => {
           },
           {
             text: '확인',
-            onPress: () => handleNotification(remoteMessage),
+            onPress: () => {
+              if (!confirmed) {
+                confirmed = true;
+                handleNotification(remoteMessage);
+              }
+            },
           },
         ],
       );
@@ -276,6 +290,8 @@ export const useFcmNotification = () => {
      * ======================================================
      */
     return () => {
+      active = false;
+      unsubscribeReady();
       unsubscribeTokenRefresh();
       unsubscribeOnMessage();
       unsubscribeOpened();

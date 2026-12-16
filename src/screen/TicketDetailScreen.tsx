@@ -5,13 +5,14 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Alert,
 } from 'react-native';
 import {useRoute, RouteProp, useNavigation} from '@react-navigation/native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 
 import {useWalletStore} from '../store/useWalletStore';
+import {readTicket, sameOwner, ticketTitle} from '../utils/VCVP/ticket';
+import {purchaserOf, roleLabel} from '../utils/VCVP/purchaser';
 
 import type {
   WalletNavigationProp,
@@ -22,68 +23,38 @@ export default function TicketDetailScreen() {
   const route = useRoute<RouteProp<RootStackParamList, 'TicketDetail'>>();
   // 26.12.16 수정 ==> navigation 교체
   const navigation = useNavigation<WalletNavigationProp>();
-  const vc = route.params.vc;
-
-  const [showJsonRaw, setShowJsonRaw] = useState(false);
-  const subject = vc?.credentialSubject;
-
-  // 26.08.18 추가
-  // VP검증을 위해
   const selectedDid = useWalletStore(state => state.selectedDid);
-
-  // 26.12.16 수정
-  // 선택한 티켓의 식별 정보만 검증 전용 카메라에 전달한다.
+  const originalKey = readTicket(route.params.vc)?.key;
+  // 상세 화면을 연 동안 재발급된 경우에도 현재 지갑에 있는 원문을 표시한다.
+  const vc = useWalletStore(state =>
+    state.vcList.find(
+      item => originalKey && readTicket(item)?.key === originalKey,
+    ),
+  );
+  const [showJsonRaw, setShowJsonRaw] = useState(false);
+  const ticket = readTicket(vc);
+  if (!ticket || !sameOwner(ticket.ownerDid, selectedDid?.did)) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <View style={styles.header}>
+          <TouchableOpacity
+            style={styles.backIconButton}
+            onPress={() => navigation.goBack()}>
+            <Ionicons name="arrow-back" size={22} color="#0f172a" />
+          </TouchableOpacity>
+          <Text style={styles.headerTitle}>
+            현재 지갑에서 티켓을 찾을 수 없습니다.
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+  const buyer = purchaserOf(ticket);
   const openCameraComponent = () => {
-    try {
-      // 1. 현재 선택된 DID 확인
-      if (!selectedDid) {
-        Alert.alert(
-          'DID 오류',
-          '티켓 검증에 사용할 DID가 선택되지 않았습니다.',
-        );
-        return;
-      }
-
-      // 2. 검증할 VC 존재 확인
-      if (!vc) {
-        Alert.alert('티켓 오류', '검증할 VC가 없습니다.');
-        return;
-      }
-
-      // 3. VC의 credentialSubject 확인
-      const vcSubject =
-        vc?.credentialSubject ?? vc?.credential?.credentialSubject;
-
-      if (!vcSubject?.id) {
-        throw new Error('VC에 credentialSubject.id가 없습니다.');
-      }
-
-      if (!vcSubject?.ticketNumber) {
-        throw new Error('VC에 credentialSubject.ticketNumber가 없습니다.');
-      }
-
-      // 4. 현재 선택된 DID가 이 티켓의 Holder인지 확인
-      if (vcSubject.id !== selectedDid.did) {
-        throw new Error(
-          '현재 선택된 DID와 티켓의 소유 DID가 일치하지 않습니다.',
-        );
-      }
-
-      // 26.12.16 수정
-      navigation.navigate('VerifyCamera', {
-        ownerDid: vcSubject.id,
-        ticketNumber: String(vcSubject.ticketNumber),
-      });
-    } catch (error) {
-      console.error('❌ 티켓 검증 준비 실패:', error);
-
-      Alert.alert(
-        '검증 준비 실패',
-        error instanceof Error
-          ? error.message
-          : '티켓 검증을 시작할 수 없습니다.',
-      );
-    }
+    navigation.navigate('VerifyCamera', {
+      ownerDid: ticket.ownerDid,
+      ticketNumber: ticket.ticketNumber,
+    });
   };
 
   return (
@@ -95,36 +66,47 @@ export default function TicketDetailScreen() {
           <Ionicons name="arrow-back" size={22} color="#0f172a" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>티켓 상세 정보</Text>
-        <View style={{width: 32}} />
+        <View style={styles.headerSpacer} />
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {/* 상단 티켓 카드 메인 뷰 */}
         <View style={styles.ticketCard}>
-          <Text style={styles.issuerTag}>
-            {subject?.issuedBy?.name ?? '공식 티켓'}
-          </Text>
-          <Text style={styles.ticketNoText}>
-            No. {subject?.ticketNumber || '-'}
-          </Text>
+          <Text style={styles.issuerTag}>{ticketTitle(ticket)}</Text>
+          <Text style={styles.ticketNoText}>No. {ticket.ticketNumber}</Text>
 
           <View style={styles.infoGrid}>
             <View style={styles.infoItem}>
-              <Text style={styles.infoLabel}>소유 자격</Text>
-              <Text style={styles.infoValue}>
-                {Array.isArray(subject?.underName)
-                  ? `${subject.underName.length}명 지정`
-                  : '1명 지정'}
-              </Text>
+              <Text style={styles.infoLabel}>내 역할</Text>
+              <Text style={styles.infoValue}>{roleLabel(buyer.role)}</Text>
             </View>
 
             <View style={styles.infoItem}>
-              <Text style={styles.infoLabel}>검증 상태</Text>
-              <Text style={[styles.infoValue, {color: '#10b981'}]}>
-                ✓ Verified VC
+              <Text style={styles.infoLabel}>저장 상태</Text>
+              <Text style={[styles.infoValue, styles.stored]}>
+                지갑에 저장됨
               </Text>
             </View>
           </View>
+          <Text style={styles.didLabel}>소유자 DID</Text>
+          <Text selectable style={styles.infoValue}>
+            {ticket.ownerDid}
+          </Text>
+          {buyer.role !== null ? (
+            <>
+              <Text style={styles.didLabel}>대표구매자 DID</Text>
+              <Text selectable style={styles.infoValue}>
+                {buyer.primaryPurchaserDid}
+              </Text>
+              {buyer.role === 'COMPANION' && (
+                <Text style={styles.notice}>
+                  대표구매자가 먼저 입장 검증을 완료해야 합니다.
+                </Text>
+              )}
+            </>
+          ) : (
+            <Text style={styles.notice}>{buyer.reason}</Text>
+          )}
         </View>
 
         {/* JSON 원문 아코디언 */}
@@ -151,11 +133,14 @@ export default function TicketDetailScreen() {
       {/* 하단 버튼 */}
       <View style={styles.bottomButtons}>
         <TouchableOpacity
-          style={styles.primaryButton}
+          disabled={buyer.role === null}
+          style={[styles.primaryButton, buyer.role === null && styles.disabled]}
           onPress={openCameraComponent}>
           <Ionicons name="qr-code-outline" size={20} color="#ffffff" />
           <Text style={styles.primaryButtonText}>
-            티켓 검증 및 오프라인 입장
+            {buyer.role === null
+              ? '구매자 정보 확인 필요'
+              : '티켓 검증 및 오프라인 입장'}
           </Text>
         </TouchableOpacity>
       </View>
@@ -164,6 +149,10 @@ export default function TicketDetailScreen() {
 }
 
 const styles = StyleSheet.create({
+  didLabel: {marginTop: 16, fontSize: 12, color: '#64748b'},
+  notice: {marginTop: 14, color: '#92400e', lineHeight: 21},
+  headerSpacer: {width: 32},
+  stored: {color: '#10b981'},
   safeArea: {flex: 1, backgroundColor: '#f8fafc'},
   header: {
     flexDirection: 'row',
@@ -258,6 +247,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderColor: '#e2e8f0',
   },
+  disabled: {opacity: 0.5},
   primaryButton: {
     backgroundColor: '#2563eb',
     paddingVertical: 16,

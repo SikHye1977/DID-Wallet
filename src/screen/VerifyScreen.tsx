@@ -1,8 +1,7 @@
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 
 import {
   ActivityIndicator,
-  Alert,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -15,6 +14,16 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 
 import {useWalletStore} from '../store/useWalletStore';
+import {
+  isCurrentTicket,
+  presentationCredential,
+  readTicket,
+} from '../utils/VCVP/ticket';
+import {
+  checkRequestObject,
+  prepareVerification,
+  verificationMessage,
+} from '../utils/VCVP/purchaser';
 
 import {createVP} from '../utils/VCVP/createVP';
 
@@ -43,14 +52,6 @@ type VerificationStatus =
   | 'DID_AUTH_SUCCESS'
   | 'FAILED';
 
-function toFullDid(did: string): string {
-  if (did.startsWith('did:')) {
-    return did;
-  }
-
-  return `did:sov:${did}`;
-}
-
 export default function VerifyScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
@@ -66,14 +67,15 @@ export default function VerifyScreen() {
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [hasStarted, setHasStarted] = useState(false);
+  const started = useRef(false);
+  const mounted = useRef(false);
 
   const startVerification = useCallback(async () => {
-    if (hasStarted) {
+    if (started.current) {
       return;
     }
 
-    setHasStarted(true);
+    started.current = true;
 
     try {
       // =====================================================
@@ -92,84 +94,40 @@ export default function VerifyScreen() {
         throw new Error('현재 선택된 DID가 없습니다.');
       }
 
-      const subject =
-        vc?.credentialSubject ?? vc?.credential?.credentialSubject;
-
-      if (!subject) {
-        throw new Error('VC에 credentialSubject가 없습니다.');
+      const ticket = readTicket(vc);
+      const checkTicket = () => {
+        const wallet = useWalletStore.getState();
+        if (
+          !mounted.current ||
+          wallet.selectedDid?.did !== selectedDid.did ||
+          !isCurrentTicket(vc, wallet)
+        ) {
+          throw new Error(
+            '선택한 DID 또는 티켓이 변경되었습니다. 다시 선택해 주세요.',
+          );
+        }
+      };
+      if (!ticket) {
+        throw new Error('VC의 소유 DID 또는 티켓 번호가 유효하지 않습니다.');
       }
+      checkTicket();
+      // 1. VC의 대표구매자와 서명할 소유자를 구분한다.
+      const expected = prepareVerification(ticket, selectedDid.did);
+      const {holderDid} = expected.body;
 
-      const ticketNumber = subject?.ticketNumber;
-
-      if (!ticketNumber) {
-        throw new Error('VC에 ticketNumber가 없습니다.');
-      }
-
-      if (!subject?.id) {
-        throw new Error('VC에 credentialSubject.id가 없습니다.');
-      }
-
-      // =====================================================
-      // 1. DID 형식 준비
-      // =====================================================
-
-      const holderDid = toFullDid(selectedDid.did);
-
-      const primaryPurchaserDid = holderDid;
-
-      console.log('====================================');
-
-      console.log('🔍 [VP Verify] 검증 시작');
-
-      console.log(' - Ticket Number:', ticketNumber);
-
-      console.log(' - Holder DID:', holderDid);
-
-      console.log('====================================');
-
-      // =====================================================
-      // 2. Request Object 요청
-      // =====================================================
-
+      // 2. 검증에 필요한 세 필드만 보낸다.
       setStatus('REQUEST_OBJECT');
-
       setStatusText('Verifier에 검증 요청 정보를 확인하고 있습니다.');
+      const requestObject = await requestVerificationObject(
+        requestUri,
+        expected.body,
+      );
 
-      const requestObject = await requestVerificationObject(requestUri, {
-        ticketNumber,
-
-        primaryPurchaserDid,
-
-        holderDid,
-      });
-
-      console.log('✅ [Verifier] Request Object 응답 수신');
-
-      console.log(' - presenterRole:', requestObject.presenterRole);
-
-      console.log(' - schemaURL:', requestObject.schemaURL);
-
-      // =====================================================
-      // 3. VC Schema 검증
-      // =====================================================
-
+      checkTicket();
+      // 3. 서버가 지정한 역할과 스키마를 확인한 뒤 서명한다.
       setStatus('SCHEMA_CHECK');
-
-      setStatusText('티켓 Credential Schema를 확인하고 있습니다.');
-
-      const vcSchemaUrl = vc?.credentialSchema?.id;
-
-      if (!vcSchemaUrl) {
-        throw new Error('VC에 credentialSchema.id가 없습니다.');
-      }
-
-      if (vcSchemaUrl !== requestObject.schemaURL) {
-        throw new Error(
-          'Verifier가 요구하는 Credential Schema와 현재 티켓의 Schema가 일치하지 않습니다.',
-        );
-      }
-
-      console.log('✅ [Verifier] Credential Schema 일치');
+      setStatusText('구매자 역할과 티켓 Schema를 확인하고 있습니다.');
+      checkRequestObject(expected, requestObject);
 
       // =====================================================
       // 4. VP 생성
@@ -185,7 +143,7 @@ export default function VerifyScreen() {
        * Issuer가 발급한 VC + proof를
        * 그대로 VP에 포함한다.
        */
-      const vp = await createVP(vc, selectedDid);
+      const vp = await createVP(presentationCredential(vc), selectedDid);
 
       console.log('✅ [VP] 생성 완료');
 
@@ -197,12 +155,13 @@ export default function VerifyScreen() {
 
       setStatusText('Verifier에 VP를 제출하고 있습니다.');
 
+      checkTicket();
       const presentationResult = await submitPresentation(
         requestObject.presentationSubmissionURL,
         vp,
       );
 
-      console.log('📥 [Verifier] VP 제출 응답:', presentationResult);
+      checkTicket();
 
       // =====================================================
       // 6. isValid 확인
@@ -242,6 +201,7 @@ export default function VerifyScreen() {
 
       setStatusText('Holder DID 인증 Challenge를 복호화하고 있습니다.');
 
+      checkTicket();
       const decryptedChallenge = await decrypt_verifier_challenge(
         presentationResult.challenge,
         selectedDid.xSecretkey,
@@ -261,6 +221,7 @@ export default function VerifyScreen() {
 
       setStatusText('Verifier에 Holder DID 인증 결과를 전송하고 있습니다.');
 
+      checkTicket();
       const holderAuthResult = await submitHolderAuth(
         presentationResult.DIDAuthURL,
         {
@@ -270,7 +231,7 @@ export default function VerifyScreen() {
         },
       );
 
-      console.log('✅ [Verifier DID-Auth] 응답 수신');
+      checkTicket();
 
       console.log(' - requestId:', holderAuthResult.requestId);
 
@@ -290,23 +251,22 @@ export default function VerifyScreen() {
 
       console.log('✅ [Verifier] VP + Holder DID-Auth 성공');
     } catch (error) {
-      console.error('❌ [VP Verify] 검증 실패:', error);
-
-      const message =
-        error instanceof Error
-          ? error.message
-          : '티켓 검증 중 알 수 없는 오류가 발생했습니다.';
-
-      setErrorMessage(message);
-
+      if (!mounted.current) {
+        return;
+      }
+      setErrorMessage(verificationMessage(error));
       setStatus('FAILED');
 
       setStatusText('티켓 검증에 실패했습니다.');
     }
-  }, [vc, requestUri, selectedDid, hasStarted]);
+  }, [vc, requestUri, selectedDid]);
 
   useEffect(() => {
+    mounted.current = true;
     startVerification();
+    return () => {
+      mounted.current = false;
+    };
   }, [startVerification]);
 
   const isLoading = status !== 'DID_AUTH_SUCCESS' && status !== 'FAILED';

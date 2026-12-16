@@ -34,6 +34,16 @@ import {Generator} from '../utils/crypto/FE_Generator';
 
 import {useWalletStore} from '../store/useWalletStore';
 
+// 26.12.16 수정
+import {enqueueVcRequest} from '../store/useVcRequests';
+import {
+  isCurrentTicket,
+  readTicket,
+  ticketKey,
+  ticketTitle,
+  ticketsForDid,
+} from '../utils/VCVP/ticket';
+import {purchaserOf, roleLabel} from '../utils/VCVP/purchaser';
 /**
  * Face Embedding API
  *
@@ -64,11 +74,6 @@ type FaceEmbeddingResponse = {
 type FaceApiErrorResponse = {
   detail?: string;
 };
-
-// 26.12.16 수정
-function subjectOf(vc: any) {
-  return vc?.credentialSubject ?? vc?.credential?.credentialSubject;
-}
 
 function readParam(data: string, key: string): string {
   const query = data.indexOf('?');
@@ -263,14 +268,7 @@ export default function CameraScreen() {
   );
   const selectedDid = useWalletStore(state => state.selectedDid);
   const vcList = useWalletStore(state => state.vcList);
-  const tickets = vcList.filter(vc => {
-    const subject = subjectOf(vc);
-    return (
-      !!selectedDid?.did &&
-      subject?.id === selectedDid.did &&
-      !!subject.ticketNumber
-    );
-  });
+  const tickets = ticketsForDid(vcList, selectedDid?.did);
 
   useEffect(() => {
     if (isFocused && !hasPermission) {
@@ -304,18 +302,11 @@ export default function CameraScreen() {
     Alert.alert('QR 스캔', message, [{text: '다시 스캔', onPress: resumeScan}]);
   };
 
-  const openVerify = (vc: any, requestUri: string) => {
+  const openVerify = (vc: unknown, requestUri: string) => {
     if (!navigation.isFocused()) {
       return;
     }
-    const wallet = useWalletStore.getState();
-    const subject = subjectOf(vc);
-    if (
-      !wallet.selectedDid?.did ||
-      subject?.id !== wallet.selectedDid.did ||
-      !subject.ticketNumber ||
-      !wallet.vcList.includes(vc)
-    ) {
+    if (!isCurrentTicket(vc, useWalletStore.getState())) {
       scanError('선택한 DID와 티켓 정보를 다시 확인해 주세요.');
       return;
     }
@@ -333,13 +324,8 @@ export default function CameraScreen() {
 
       if (route.name === 'VerifyCamera') {
         const {ownerDid, ticketNumber} = route.params;
-        const vc = tickets.find(item => {
-          const subject = subjectOf(item);
-          return (
-            subject.id === ownerDid &&
-            String(subject.ticketNumber) === ticketNumber
-          );
-        });
+        const key = ticketKey(ownerDid, ticketNumber);
+        const vc = tickets.find(item => readTicket(item)?.key === key);
         openVerify(vc, requestUri);
         return;
       }
@@ -362,7 +348,8 @@ export default function CameraScreen() {
     if (path.startsWith('uxmwallet://') && path.includes('ticket')) {
       const targetUrl = readParam(data, 'targetUrl');
       if (targetUrl) {
-        navigation.navigate('Home', {targetUrl});
+        enqueueVcRequest(targetUrl);
+        navigation.navigate('Home');
         return;
       }
     }
@@ -517,18 +504,22 @@ export default function CameraScreen() {
         <FlatList
           data={tickets}
           keyExtractor={(item, index) =>
-            String(subjectOf(item).ticketNumber) + '_' + index
+            String(readTicket(item)?.key) + '_' + index
           }
           ListEmptyComponent={<Text>검증할 티켓이 없습니다.</Text>}
           renderItem={({item}) => {
-            const subject = subjectOf(item);
+            const ticket = readTicket(item);
+            if (!ticket) {
+              return null;
+            }
             return (
               <TouchableOpacity
                 style={styles.pickerRow}
                 onPress={() => openVerify(item, pickerUri)}>
                 <Text style={styles.pickerLabel}>
-                  {subject.issuedBy?.name ?? '티켓'} · {subject.ticketNumber}
+                  {ticketTitle(ticket)} · {ticket.ticketNumber}
                 </Text>
+                <Text>{roleLabel(purchaserOf(ticket).role)}</Text>
               </TouchableOpacity>
             );
           }}

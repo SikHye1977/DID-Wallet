@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -14,6 +15,13 @@ import {
   useCodeScanner,
 } from 'react-native-vision-camera';
 import {useIsFocused, useNavigation, useRoute} from '@react-navigation/native';
+import type {RouteProp} from '@react-navigation/native';
+import {SafeAreaView} from 'react-native-safe-area-context';
+import type {
+  WalletNavigationProp,
+  MainTabParamList,
+  RootStackParamList,
+} from '../types/navigation';
 
 // ✅ react-native-config 대신 @env 모듈 사용
 import {FACE_API_TOKEN} from '@env';
@@ -21,7 +29,7 @@ import {FACE_API_TOKEN} from '@env';
 // 🚀 기존 난수 기반 RSA 대신 C++ Native 결정론적 RSA 모듈 가져오기
 import {generateDeterministicRSAKeyPair} from '../utils/crypto/DeterministicRSA';
 
-import {setItem, getItem} from '../utils/storage/AsyncStorage';
+import {createLocalDid} from '../utils/did/createLocalDid';
 import {Generator} from '../utils/crypto/FE_Generator';
 
 import {useWalletStore} from '../store/useWalletStore';
@@ -41,8 +49,11 @@ const FACE_API_BASE_URL = 'https://uxm.tailef369e.ts.net';
 const FACE_EMBEDDING_URL = `${FACE_API_BASE_URL}/v1/embeddings`;
 
 const FACE_API_TIMEOUT_MS = 30_000;
-
-type CameraMode = 'QR' | 'GENERATE';
+// 26.12.16 수정
+type CameraRoute =
+  | RouteProp<MainTabParamList, 'Camera'>
+  | RouteProp<RootStackParamList, 'FaceCamera'>
+  | RouteProp<RootStackParamList, 'VerifyCamera'>;
 
 type FaceEmbeddingResponse = {
   dimension: number;
@@ -54,19 +65,23 @@ type FaceApiErrorResponse = {
   detail?: string;
 };
 
-type PendingDidKeys = {
-  did: string;
-  edPublicKey: string;
-  edPrivateKey: string;
-  x25519PublicKey: string;
-  x25519PrivateKey: string;
-};
+// 26.12.16 수정
+function subjectOf(vc: any) {
+  return vc?.credentialSubject ?? vc?.credential?.credentialSubject;
+}
 
-type CameraRouteParams = {
-  mode?: CameraMode;
-  pendingDidKeys?: PendingDidKeys;
-  vc?: unknown;
-};
+function readParam(data: string, key: string): string {
+  const query = data.indexOf('?');
+  if (query < 0) {
+    return '';
+  }
+  const prefix = key + '=';
+  const part = data
+    .slice(query + 1)
+    .split('&')
+    .find(value => value.startsWith(prefix));
+  return part ? decodeURIComponent(part.slice(prefix.length)).trim() : '';
+}
 
 /**
  * Vision Camera가 반환한 로컬 파일 경로를
@@ -228,302 +243,217 @@ async function requestFaceEmbedding(
     clearTimeout(timeoutId);
   }
 }
-
+// 26.12.16 수정
 export default function CameraScreen() {
-  const navigation = useNavigation<any>();
-  const route = useRoute<any>();
+  const navigation = useNavigation<WalletNavigationProp>();
+  const route = useRoute<CameraRoute>();
   const isFocused = useIsFocused();
-
+  const isQrMode = route.name !== 'FaceCamera';
   const cameraRef = useRef<Camera>(null);
-
-  const routeParams = (route.params ?? {}) as CameraRouteParams;
-
-  const mode: CameraMode = routeParams.mode ?? 'QR';
-  const pendingDidKeys = routeParams.pendingDidKeys;
-  const vc = routeParams.vc;
-
-  const isQrMode = mode === 'QR';
-  const cameraPosition = isQrMode ? 'back' : 'front';
-
-  const device = useCameraDevice(cameraPosition);
+  const device = useCameraDevice(isQrMode ? 'back' : 'front');
   const {hasPermission, requestPermission} = useCameraPermission();
 
+  const scanLocked = useRef(false);
+  const captureId = useRef<symbol | null>(null);
   const [scanned, setScanned] = useState(false);
+  const [pickerUri, setPickerUri] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [statusText, setStatusText] = useState(
     '가이드라인에 얼굴을 맞추고 촬영하세요.',
   );
+  const selectedDid = useWalletStore(state => state.selectedDid);
+  const vcList = useWalletStore(state => state.vcList);
+  const tickets = vcList.filter(vc => {
+    const subject = subjectOf(vc);
+    return (
+      !!selectedDid?.did &&
+      subject?.id === selectedDid.did &&
+      !!subject.ticketNumber
+    );
+  });
 
   useEffect(() => {
-    const prepareCameraPermission = async () => {
-      if (!hasPermission) {
-        const granted = await requestPermission();
+    if (isFocused && !hasPermission) {
+      requestPermission().catch(() => {
+        Alert.alert(
+          '카메라 권한 오류',
+          '설정에서 카메라 권한을 확인해 주세요.',
+        );
+      });
+    }
+  }, [hasPermission, isFocused, requestPermission]);
 
-        if (!granted) {
-          Alert.alert(
-            '카메라 권한 필요',
-            '얼굴 촬영과 QR 스캔을 위해 카메라 권한이 필요합니다.',
-          );
-        }
-      }
-    };
-
-    prepareCameraPermission();
-  }, [hasPermission, requestPermission]);
+  const resumeScan = () => {
+    scanLocked.current = false;
+    setPickerUri(null);
+    setScanned(false);
+  };
 
   useEffect(() => {
     if (!isFocused) {
+      scanLocked.current = false;
+      captureId.current = null;
+      setScanned(false);
+      setPickerUri(null);
+      setIsProcessing(false);
+      setStatusText('가이드라인에 얼굴을 맞추고 촬영하세요.');
+    }
+  }, [isFocused]);
+
+  const scanError = (message: string) => {
+    Alert.alert('QR 스캔', message, [{text: '다시 스캔', onPress: resumeScan}]);
+  };
+
+  const openVerify = (vc: any, requestUri: string) => {
+    if (!navigation.isFocused()) {
+      return;
+    }
+    const wallet = useWalletStore.getState();
+    const subject = subjectOf(vc);
+    if (
+      !wallet.selectedDid?.did ||
+      subject?.id !== wallet.selectedDid.did ||
+      !subject.ticketNumber ||
+      !wallet.vcList.includes(vc)
+    ) {
+      scanError('선택한 DID와 티켓 정보를 다시 확인해 주세요.');
+      return;
+    }
+    navigation.navigate('Verify', {vc, requestUri});
+  };
+
+  const handleQr = (data: string) => {
+    const path = data.split('?')[0];
+    if (path === 'uxmwallet://verify' || data.startsWith('openid-vc://')) {
+      const requestUri = readParam(data, 'request_uri');
+      if (!requestUri) {
+        scanError('검증 요청 주소가 없습니다.');
+        return;
+      }
+
+      if (route.name === 'VerifyCamera') {
+        const {ownerDid, ticketNumber} = route.params;
+        const vc = tickets.find(item => {
+          const subject = subjectOf(item);
+          return (
+            subject.id === ownerDid &&
+            String(subject.ticketNumber) === ticketNumber
+          );
+        });
+        openVerify(vc, requestUri);
+        return;
+      }
+
+      if (!tickets.length) {
+        scanError(
+          '현재 DID에 검증할 티켓이 없습니다. 티켓 관리를 확인해 주세요.',
+        );
+        return;
+      }
+      setPickerUri(requestUri);
       return;
     }
 
-    setScanned(false);
-    setIsProcessing(false);
-
-    if (!isQrMode) {
-      setStatusText('가이드라인에 얼굴을 맞추고 촬영하세요.');
-    }
-  }, [isFocused, isQrMode]);
-
-  // =========================================================
-  // 1. QR 및 딥링크 처리
-  // =========================================================
-
-  const handleDeepLink = (url: string): boolean => {
-    const SCHEME = 'uxmwallet://';
-
-    if (!url.startsWith(SCHEME)) {
-      return false;
+    if (route.name === 'VerifyCamera') {
+      scanError('티켓 검증용 QR 코드를 스캔해 주세요.');
+      return;
     }
 
-    try {
-      const pathAndQuery = url.replace(SCHEME, '');
-      const [path, queryString] = pathAndQuery.split('?');
-
-      const params: {[key: string]: string} = {};
-
-      if (queryString) {
-        queryString.split('&').forEach(param => {
-          const [key, value] = param.split('=');
-
-          if (key && value) {
-            params[key] = decodeURIComponent(value);
-          }
-        });
+    if (path.startsWith('uxmwallet://') && path.includes('ticket')) {
+      const targetUrl = readParam(data, 'targetUrl');
+      if (targetUrl) {
+        navigation.navigate('Home', {targetUrl});
+        return;
       }
-
-      console.log(`[DeepLink] Path: ${path}, Params:`, params);
-
-      if (path === 'ticket' || path.includes('ticket')) {
-        if (params.targetUrl) {
-          navigation.navigate('MainTabs', {
-            screen: 'Ticket',
-            params: {targetUrl: params.targetUrl},
-          });
-          return true;
-        }
-      }
-
-      if (path === 'auth') {
-        if (params.authRequestId) {
-          navigation.navigate('Auth', {
-            authRequestId: params.authRequestId,
-          });
-          return true;
-        }
-      }
-
-      if (path === 'verify') {
-        if (params.request_uri) {
-          const requestUri = params.request_uri;
-
-          console.log('🔍 [Verifier QR] request_uri 감지:', requestUri);
-
-          navigation.navigate('Verify', {
-            vc,
-            requestUri,
-          });
-
-          return true;
-        }
-      }
-
-      return false;
-    } catch (error) {
-      console.error('딥링크 파싱 에러:', error);
-      return false;
     }
+    if (path === 'uxmwallet://auth') {
+      const authRequestId = readParam(data, 'authRequestId');
+      if (authRequestId) {
+        navigation.navigate('Auth', {authRequestId});
+        return;
+      }
+    }
+    scanError('지원하지 않거나 필수 정보가 없는 QR 코드입니다.');
   };
 
   const codeScanner = useCodeScanner({
     codeTypes: ['qr'],
-
     onCodeScanned: codes => {
-      if (!isQrMode || scanned || codes.length === 0) {
+      const data = codes[0]?.value;
+      if (!data || !isQrMode || scanLocked.current || !navigation.isFocused()) {
         return;
       }
-
-      const data = codes[0].value;
-
-      if (!data) {
-        return;
-      }
-
-      console.log('QR Scanned:', data);
-
-      if (data.startsWith('openid-vc://')) {
-        setScanned(true);
-
-        try {
-          const regex = /[?&]request_uri=([^&]+)/;
-          const match = data.match(regex);
-
-          if (match?.[1]) {
-            const requestUri = decodeURIComponent(match[1]);
-
-            navigation.navigate('Verify', {
-              vc,
-              requestUri,
-            });
-            return;
-          }
-        } catch (error) {
-          console.error('OID4VP 파싱 에러:', error);
-        }
-      }
-
-      const isHandled = handleDeepLink(data);
-
-      if (isHandled) {
-        setScanned(true);
-
-        setTimeout(() => {
-          setScanned(false);
-        }, 2000);
-
-        return;
-      }
-
+      scanLocked.current = true;
       setScanned(true);
-
-      Alert.alert('알림', `지원하지 않는 QR 코드입니다.\n데이터: ${data}`, [
-        {
-          text: '다시 스캔',
-          onPress: () => setScanned(false),
-        },
-      ]);
+      try {
+        handleQr(data);
+      } catch {
+        scanError('QR 코드 형식을 확인해 주세요.');
+      }
     },
   });
 
   // =========================================================
-  // 2. 얼굴 촬영 및 서버 전송
+  // 2. 얼굴 촬영 및 서버 전송 (26.12.16 수정)
   // =========================================================
 
   const onCaptureFace = async (): Promise<void> => {
-    if (!cameraRef.current || isProcessing) {
+    if (
+      isQrMode ||
+      !cameraRef.current ||
+      captureId.current ||
+      !navigation.isFocused()
+    ) {
       return;
     }
-
-    if (!pendingDidKeys) {
-      Alert.alert(
-        'DID 정보 오류',
-        '생체 DID 생성에 필요한 DID 키 정보가 전달되지 않았습니다.',
-      );
-      return;
-    }
+    const id = Symbol();
+    captureId.current = id;
+    const isCurrent = () => captureId.current === id && navigation.isFocused();
 
     try {
       setIsProcessing(true);
       setStatusText('사진 촬영 중...');
-
-      const photo = await cameraRef.current.takePhoto({
-        flash: 'off',
-      });
-
-      console.log('[VisionCamera] Photo path:', photo.path);
-
-      setStatusText('얼굴 특징 벡터 생성 중...');
-
-      const embeddingResult = await requestFaceEmbedding(photo.path);
-
-      if (embeddingResult.face_count !== 1) {
-        if (embeddingResult.face_count > 1) {
-          throw new Error(
-            '여러 명의 얼굴이 감지되었습니다. 혼자 나온 사진으로 다시 촬영해주세요.',
-          );
-        }
-        throw new Error('사진에서 얼굴을 찾지 못했습니다.');
+      const photo = await cameraRef.current.takePhoto({flash: 'off'});
+      if (!isCurrent()) {
+        return;
       }
 
-      const embeddingVector = embeddingResult.embedding;
+      setStatusText('얼굴 특징 벡터 생성 중...');
+      const result = await requestFaceEmbedding(photo.path);
+      if (!isCurrent()) {
+        return;
+      }
+      if (result.face_count !== 1) {
+        throw new Error('한 명만 나온 사진으로 다시 촬영해 주세요.');
+      }
 
-      console.log('[Face API] dimension:', embeddingResult.dimension);
-      console.log('[Face API] face_count:', embeddingResult.face_count);
-      console.log('[Face API] embedding length:', embeddingVector.length);
-
-      setStatusText('Fuzzy Extractor 및 생체 키 생성 중...');
-
-      // 🚀 256차원 Float 벡터 이진화 수행
-      const binarizedInput = binarizeEmbedding(embeddingVector);
-
-      // 🚀 이진화된 비트스트림 문자열을 Generator에 전달
-      const feResult = await Generator(binarizedInput);
-
+      setStatusText('생체 키 생성 중...');
+      const feResult = await Generator(binarizeEmbedding(result.embedding));
+      if (!isCurrent()) {
+        return;
+      }
       if (!feResult?.key || !feResult?.helperData) {
         throw new Error('Fuzzy Extractor 결과가 올바르지 않습니다.');
       }
+      const rsa = await generateDeterministicRSAKeyPair(feResult.key);
+      if (!isCurrent()) {
+        return;
+      }
 
-      setStatusText('C++ 백그라운드 결정론적 RSA 키 생성 중...');
-
-      // 🚀 feResult.key를 SEED로 넘겨 C++ Native 백그라운드에서 RSA 공개키 유도
-      const rsaResult = await generateDeterministicRSAKeyPair(feResult.key);
-
-      console.log('[FE KEY CHECK]', {
-        type: typeof feResult.key,
-        length: feResult.key?.length,
-        isBinary:
-          typeof feResult.key === 'string' && /^[01]+$/.test(feResult.key),
-        isHex:
-          typeof feResult.key === 'string' &&
-          /^[0-9a-fA-F]+$/.test(feResult.key),
-      });
-
-      // 📌 [LOG 3] 추출된 Key(R) 기반 RSA/DID 키 저장 확인
-      console.log('====================================');
-      console.log('✅ [CHECK 3] 생체 DID 키 바인딩 완료');
-      console.log(' - Base Key (R):', feResult.key);
-      console.log(' - Bound rsaPublicKey:', rsaResult.publicKey);
-      console.log(' - Bound Fingerprint:', rsaResult.fingerprint);
-      console.log(' - Bound HelperData:', feResult.helperData);
-      console.log(' - Pending DID:', pendingDidKeys.did);
-      console.log('====================================');
-
-      const newBiometricDid = {
-        did: pendingDidKeys.did,
-        edVerkey: pendingDidKeys.edPublicKey,
-        edSecretkey: pendingDidKeys.edPrivateKey,
-        xVerkey: pendingDidKeys.x25519PublicKey,
-        xSecretkey: pendingDidKeys.x25519PrivateKey,
-        rsaPublicKey: rsaResult.publicKey, // 🚀 C++ Native에서 생성된 결정론적 RSA 공개키
+      const baseDid = await createLocalDid('안면 인증 DID');
+      if (!isCurrent()) {
+        return;
+      }
+      const added = useWalletStore.getState().addDid({
+        ...baseDid,
+        rsaPublicKey: rsa.publicKey,
         helperData: feResult.helperData,
-        createdAt: Date.now(),
-        alias: '안면 인증 DID',
-        isRegistered: false,
-      };
-
-      // 💡 [Zustand 스토어 반영] -------------------------------------
-      // 1. 현재 Zustand 스토어에 존재하는 DID 목록 가져오기
-      const currentList = useWalletStore.getState().didList;
-
-      // 2. 새 안면 인증 DID 추가한 리스트 생성
-      const updatedList = [...currentList, newBiometricDid];
-
-      // 3. Zustand 상태 업데이트 (AsyncStorage와 자동 연동 및 화면 즉시 리렌더링)
-      useWalletStore.getState().setDidList(updatedList);
-      useWalletStore.getState().setSelectedDid(newBiometricDid);
-      // -------------------------------------------------------------
+      });
+      if (!added) {
+        throw new Error('이미 지갑에 있는 DID입니다.');
+      }
 
       setStatusText('생성 완료! 프로필 화면으로 이동합니다.');
-
       Alert.alert(
         '생성 완료',
         '안면 기반 생체 DID가 성공적으로 만들어졌습니다.',
@@ -531,44 +461,82 @@ export default function CameraScreen() {
           {
             text: '확인',
             onPress: () => {
-              navigation.navigate('MainTabs', {screen: 'Profile'});
+              if (isCurrent()) {
+                navigation.goBack();
+              }
             },
           },
         ],
         {cancelable: false},
       );
     } catch (error) {
-      console.error('[Face Capture Error]', error);
-
-      const message =
-        error instanceof Error
-          ? error.message
-          : '안면 인식 DID 생성 중 알 수 없는 오류가 발생했습니다.';
-
-      Alert.alert('안면 인증 실패', message);
-
+      if (!isCurrent()) {
+        return;
+      }
+      captureId.current = null;
       setIsProcessing(false);
       setStatusText('가이드라인에 얼굴을 맞추고 촬영하세요.');
+      Alert.alert(
+        'DID 생성 실패',
+        error instanceof Error ? error.message : '다시 촬영해 주세요.',
+      );
     }
   };
 
   // =========================================================
-  // 3. 권한 및 카메라 준비 상태
+  // 3. 권한 및 카메라 준비 상태 (26.12.16)
   // =========================================================
 
-  if (!hasPermission) {
+  if (!isFocused) {
+    return null;
+  }
+
+  if (!hasPermission || !device) {
     return (
       <View style={styles.center}>
-        <Text style={styles.preparingText}>카메라 권한을 확인 중입니다...</Text>
+        <Text style={styles.preparingText}>
+          {hasPermission
+            ? '카메라를 준비 중입니다...'
+            : '설정에서 카메라 권한을 허용해 주세요.'}
+        </Text>
+        <TouchableOpacity
+          style={styles.closeButton}
+          onPress={() => navigation.goBack()}>
+          <Text style={styles.closeButtonText}>✕ 취소</Text>
+        </TouchableOpacity>
       </View>
     );
   }
 
-  if (!device) {
+  if (pickerUri) {
     return (
-      <View style={styles.center}>
-        <Text style={styles.preparingText}>카메라를 준비 중입니다...</Text>
-      </View>
+      <SafeAreaView style={styles.picker}>
+        <Text style={styles.pickerTitle}>검증에 사용할 티켓 선택</Text>
+        <Text>선택한 티켓으로 아래 주소에 검증 요청을 보냅니다.</Text>
+        <Text selectable>{pickerUri}</Text>
+        <FlatList
+          data={tickets}
+          keyExtractor={(item, index) =>
+            String(subjectOf(item).ticketNumber) + '_' + index
+          }
+          ListEmptyComponent={<Text>검증할 티켓이 없습니다.</Text>}
+          renderItem={({item}) => {
+            const subject = subjectOf(item);
+            return (
+              <TouchableOpacity
+                style={styles.pickerRow}
+                onPress={() => openVerify(item, pickerUri)}>
+                <Text style={styles.pickerLabel}>
+                  {subject.issuedBy?.name ?? '티켓'} · {subject.ticketNumber}
+                </Text>
+              </TouchableOpacity>
+            );
+          }}
+        />
+        <TouchableOpacity style={styles.pickerRow} onPress={resumeScan}>
+          <Text style={styles.pickerLabel}>취소하고 다시 스캔</Text>
+        </TouchableOpacity>
+      </SafeAreaView>
     );
   }
 
@@ -582,7 +550,8 @@ export default function CameraScreen() {
         ref={cameraRef}
         style={StyleSheet.absoluteFill}
         device={device}
-        isActive={isFocused}
+        // 26.12.16 수정
+        isActive={isFocused && !scanned}
         photo={!isQrMode}
         codeScanner={isQrMode ? codeScanner : undefined}
       />
@@ -591,7 +560,12 @@ export default function CameraScreen() {
       {isQrMode && (
         <View style={styles.overlay} pointerEvents="none">
           <View style={styles.scanFrame} />
-          <Text style={styles.guideText}>QR 코드를 스캔하세요</Text>
+          {/* 26.12.16 수정 ==> 검증 전용 카메라 */}
+          <Text style={styles.guideText}>
+            {route.name === 'VerifyCamera'
+              ? '티켓 검증용 QR 코드를 스캔하세요'
+              : 'QR 코드를 스캔하세요'}
+          </Text>
         </View>
       )}
 
@@ -634,6 +608,15 @@ export default function CameraScreen() {
 }
 
 const styles = StyleSheet.create({
+  picker: {flex: 1, padding: 20, backgroundColor: '#fff'},
+  pickerTitle: {fontSize: 20, fontWeight: '700', marginBottom: 12},
+  pickerRow: {
+    marginTop: 12,
+    padding: 16,
+    borderRadius: 10,
+    backgroundColor: '#eff6ff',
+  },
+  pickerLabel: {color: '#1d4ed8', fontSize: 16},
   container: {
     flex: 1,
     backgroundColor: 'black',

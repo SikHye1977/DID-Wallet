@@ -95,6 +95,18 @@ export default function RootNavigator() {
         component={TicketDetailScreen}
         options={{headerShown: false}}
       />
+      {/* 26.12.26 수정 ==> 카메라 모드별 스택 등록 */}
+      <Stack.Screen
+        name="FaceCamera"
+        component={CameraScreen}
+        options={{headerShown: false}}
+      />
+      <Stack.Screen
+        name="VerifyCamera"
+        component={CameraScreen}
+        options={{headerShown: false}}
+      />
+      {/* 26.12.26 수정 ==> 카메라 모드별 스택 등록 */}
       <Stack.Screen
         name="Verify"
         component={VerifyScreen}

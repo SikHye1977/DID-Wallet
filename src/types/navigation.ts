@@ -1,11 +1,12 @@
 import {NativeStackNavigationProp} from '@react-navigation/native-stack';
-import {RouteProp, NavigatorScreenParams} from '@react-navigation/native';
+import {NavigatorScreenParams, NavigationProp} from '@react-navigation/native';
 import {BottomTabNavigationProp} from '@react-navigation/bottom-tabs';
 
 // 1. 하단 탭 내비게이터 파라미터 타입
 export type MainTabParamList = {
   Home: {targetUrl?: string} | undefined; // 👈 targetUrl을 받아들일 수 있도록 수정
-  Camera: {mode?: string; pendingDidKeys?: any} | undefined;
+  // 26.12.16 수정 == 화면별로 받을 수 있는 값 제한
+  Camera: undefined;
   Profile: undefined;
 };
 
@@ -15,11 +16,19 @@ export type RootStackParamList = {
   Auth: {authRequestId?: string} | undefined;
   Test: undefined;
   TicketDetail: {vc: any};
+  // 26.12.16 수정 == 화면별로 받을 수 있는 값 제한
+  FaceCamera: undefined;
+  VerifyCamera: {ownerDid: string; ticketNumber: string};
   Verify: {
     vc: any;
     requestUri: string;
   };
 };
+
+// 26.12.16 수정 == 화면별로 받을 수 있는 값 제한
+export type WalletNavigationProp = NavigationProp<
+  RootStackParamList & MainTabParamList
+>;
 
 // 3. Navigation Prop 타입
 export type HomeScreenNavigationProp = NativeStackNavigationProp<

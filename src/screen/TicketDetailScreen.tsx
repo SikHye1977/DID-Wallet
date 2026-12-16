@@ -13,13 +13,15 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 
 import {useWalletStore} from '../store/useWalletStore';
 
-type RootStackParamList = {
-  TicketDetail: {vc: any};
-};
+import type {
+  WalletNavigationProp,
+  RootStackParamList,
+} from '../types/navigation';
 
 export default function TicketDetailScreen() {
   const route = useRoute<RouteProp<RootStackParamList, 'TicketDetail'>>();
-  const navigation = useNavigation<any>();
+  // 26.12.16 수정 ==> navigation 교체
+  const navigation = useNavigation<WalletNavigationProp>();
   const vc = route.params.vc;
 
   const [showJsonRaw, setShowJsonRaw] = useState(false);
@@ -29,8 +31,8 @@ export default function TicketDetailScreen() {
   // VP검증을 위해
   const selectedDid = useWalletStore(state => state.selectedDid);
 
-  // 26.08.26 수정
-  // VP 만들지 않고 VC만 넘기게 수정
+  // 26.12.16 수정
+  // 선택한 티켓의 식별 정보만 검증 전용 카메라에 전달한다.
   const openCameraComponent = () => {
     try {
       // 1. 현재 선택된 DID 확인
@@ -67,12 +69,10 @@ export default function TicketDetailScreen() {
         );
       }
 
-      navigation.navigate('MainTabs', {
-        screen: 'Camera',
-        params: {
-          mode: 'QR',
-          vc,
-        },
+      // 26.12.16 수정
+      navigation.navigate('VerifyCamera', {
+        ownerDid: vcSubject.id,
+        ticketNumber: String(vcSubject.ticketNumber),
       });
     } catch (error) {
       console.error('❌ 티켓 검증 준비 실패:', error);

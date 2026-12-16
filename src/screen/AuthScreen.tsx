@@ -43,7 +43,8 @@ function AuthScreen() {
     handleSelectDid,
     handleOneClickAuth,
   } = useDidAuth(authRequestId, () => {
-    navigation.navigate('MainTabs', {screen: 'Home'});
+    // 26.12.16 popTo로 써야 AuthScreen이 스택에 안남음
+    navigation.popTo('MainTabs', {screen: 'Home'});
   });
 
   return (

@@ -1,6 +1,6 @@
 // 26.12.16 수정 ==> 소유자별로 저장 갱신 삭제
 import {create} from 'zustand';
-import {persist, createJSONStorage} from 'zustand/middleware';
+import {persist, type PersistStorage} from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {purchaserOf} from '../utils/VCVP/purchaser';
 import type {DidData} from '../types/did';
@@ -21,17 +21,102 @@ interface WalletState {
   removeVc: (vc: unknown) => Promise<void>;
 }
 
-// 앱을 열자마자 발급 요청이 도착해도 기존 DID와 VC의 복원을 먼저 기다린다.
-let finishRestore: (success: boolean) => void;
-const restored = new Promise<boolean>(resolve => {
-  finishRestore = resolve;
-});
+// 복원 상태는 지갑에 저장하지 않는다. 읽기 실패 시 초기 상태를 쓰지 않도록 분리한다.
+type RestorePhase = 'loading' | 'ready' | 'failed';
+export const useWalletRestore = create<{phase: RestorePhase}>(() => ({
+  phase: 'loading',
+}));
 
-export async function waitForWallet() {
-  if (!(await restored)) {
-    throw new Error('저장된 지갑을 읽지 못했습니다. 앱을 다시 실행해 주세요.');
+function requireReady() {
+  const phase = useWalletRestore.getState().phase;
+  if (phase !== 'ready') {
+    throw new Error(
+      phase === 'loading'
+        ? '지갑을 복원하는 중입니다.'
+        : '지갑을 읽지 못했습니다. 다시 불러와 주세요.',
+    );
   }
 }
+
+// 첫 시도의 결과를 계속 참조하지 않고 현재 복원 상태를 기다린다.
+export async function waitForWallet() {
+  if (useWalletRestore.getState().phase === 'loading') {
+    await new Promise<void>(resolve => {
+      const stop = useWalletRestore.subscribe(({phase}) => {
+        if (phase !== 'loading') {
+          stop();
+          resolve();
+        }
+      });
+    });
+  }
+  requireReady();
+}
+
+type WalletData = Pick<WalletState, 'didList' | 'selectedDid' | 'vcList'>;
+
+function hasDidField(item: unknown) {
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    'did' in item &&
+    typeof item.did === 'string' &&
+    item.did.trim().length > 0
+  );
+}
+
+// 기존 Zustand의 {state, version} 형식을 유지한다. 키 부재와 JSON의 null을 구분한다.
+async function readStoredWallet(key: string) {
+  const raw = await AsyncStorage.getItem(key);
+  if (raw === null) {
+    // 네이티브 모듈이 빈 문자열도 null로 돌려줄 수 있다.
+    const keys = await AsyncStorage.getAllKeys();
+    if (keys.includes(key)) {
+      throw new Error('저장된 지갑의 내용을 읽지 못했습니다.');
+    }
+    return null;
+  }
+
+  const value = JSON.parse(raw);
+  const data = value?.state;
+  if (
+    (value?.version !== undefined && value.version !== 0) ||
+    !Array.isArray(data?.didList) ||
+    !data.didList.every(hasDidField) ||
+    !Array.isArray(data.vcList) ||
+    (data.selectedDid != null && !hasDidField(data.selectedDid))
+  ) {
+    throw new Error('저장된 지갑 형식을 확인해 주세요.');
+  }
+  return value;
+}
+
+// 응답이 멈춰도 사용자가 다시 읽을 수 있다. 늦게 도착한 이전 응답은 적용하지 않는다.
+const READ_TIMEOUT_MS = 15_000;
+const walletStorage: PersistStorage<WalletData, Promise<void>> = {
+  async getItem(key) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('지갑 읽기 시간 초과')),
+        READ_TIMEOUT_MS,
+      );
+    });
+    try {
+      return await Promise.race([readStoredWallet(key), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+  setItem(key, value) {
+    requireReady();
+    return AsyncStorage.setItem(key, JSON.stringify(value));
+  },
+  removeItem(key) {
+    requireReady();
+    return AsyncStorage.removeItem(key);
+  },
+};
 
 // 두 티켓의 저장 또는 삭제가 겹칠 때 먼저 시작한 변경의 결과를 기다린다.
 let pending = Promise.resolve();
@@ -46,7 +131,12 @@ function queueTicketChange<T>(change: () => Promise<T>) {
 
 export const useWalletStore = create<WalletState>()(
   persist(
-    (set, get) => {
+    (persistSet, get) => {
+      // 메모리 변경 전에 모든 DID·VC 액션이 같은 복원 검사를 거친다.
+      const set = (patch: Partial<WalletState>) => {
+        requireReady();
+        return persistSet(patch);
+      };
       // persist의 set은 메모리를 먼저 갱신하고 AsyncStorage 쓰기 결과를 반환한다.
       const save = async (vcList: any[], selectedDid: DidData | null) => {
         const before = get();
@@ -156,9 +246,15 @@ export const useWalletStore = create<WalletState>()(
     },
     {
       name: 'wallet-zustand-storage-v2',
-      storage: createJSONStorage(() => AsyncStorage),
-      onRehydrateStorage: () => (state, error) => {
-        finishRestore(!!state && !error);
+      storage: walletStorage,
+      version: 0,
+      onRehydrateStorage: () => {
+        useWalletRestore.setState({phase: 'loading'});
+        return (state, error) => {
+          useWalletRestore.setState({
+            phase: state && !error ? 'ready' : 'failed',
+          });
+        };
       },
     },
   ),

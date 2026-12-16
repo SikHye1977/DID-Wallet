@@ -13,10 +13,20 @@
 #include <iostream>
 #include <string>
 #include <cmath>
+#include <stdexcept>
 
 class BCH{
 public:
-  BCH(int t = 8);
+  static constexpr int kDefaultT = 63;
+  static constexpr int kLegacyT = 8;
+  BCH(int t = kDefaultT);
+
+  // s[0]은 더미 값이므로 저장된 신드롬의 길이는 2t + 1입니다.
+  static int strengthForSize(std::size_t count) {
+    if (count == 2 * kDefaultT + 1) return kDefaultT;
+    if (count == 2 * kLegacyT + 1) return kLegacyT;
+    throw std::invalid_argument("Invalid BCH syndrome count");
+  }
   
   // calculate syndrome
   std::vector<int> compute_syndrome(const std::vector<unsigned char>& data);

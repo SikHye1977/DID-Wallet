@@ -149,7 +149,7 @@ Java_com_wallet_nativecrypto_BCHModule_nativeGenerateSyndrome(
         const std::vector<unsigned char> input =
             hexToBytes(hex);
 
-        BCH bch(8);
+        BCH bch;
 
         const std::vector<int> syndrome =
             bch.compute_syndrome(input);
@@ -249,7 +249,7 @@ Java_com_wallet_nativecrypto_BCHModule_nativeRecover(
             );
         }
 
-        BCH bch(8);
+        BCH bch(BCH::strengthForSize(syndrome.size()));
 
         const std::vector<unsigned char> recovered =
             bch.recover(

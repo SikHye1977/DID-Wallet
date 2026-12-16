@@ -219,13 +219,6 @@ async function requestFaceEmbedding(
       );
     }
 
-    console.log('====================================');
-    console.log('✅ [CHECK 1] Face API 응답 성공');
-    console.log(' - Dimension:', result.dimension);
-    console.log(' - Vector Length:', result.embedding.length);
-    console.log(' - Sample Vector (앞 5개):', result.embedding.slice(0, 5));
-    console.log('====================================');
-
     if (
       !result.embedding.every(
         value => typeof value === 'number' && Number.isFinite(value),

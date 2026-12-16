@@ -95,7 +95,11 @@ export default function RootNavigator() {
         component={TicketDetailScreen}
         options={{headerShown: false}}
       />
-      <Stack.Screen name="Verify" component={VerifyScreen} />
+      <Stack.Screen
+        name="Verify"
+        component={VerifyScreen}
+        options={{headerShown: false}}
+      />
     </Stack.Navigator>
   );
 }

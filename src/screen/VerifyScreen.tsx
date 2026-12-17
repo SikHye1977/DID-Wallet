@@ -269,6 +269,48 @@ export default function VerifyScreen() {
     };
   }, [startVerification]);
 
+  // ============================================================
+  // 26.12.17 수정 (한승훈)
+  // VP 검증 및 Holder DID 인증 성공 시 검증용 카메라 스택 제거
+  // ============================================================
+  React.useLayoutEffect(() => {
+    // 검증 중이거나 실패한 경우 기존 스택 유지
+    if (status !== 'DID_AUTH_SUCCESS') {
+      return;
+    }
+
+    const state = navigation.getState();
+    const {routes, index} = state;
+
+    // 현재 검증 화면이 스택 최상단인지 확인
+    if (routes[index]?.key !== route.key) {
+      return;
+    }
+
+    // TicketDetail → VerifyCamera → Verify 경로에서만 처리
+    if (
+      routes[index - 1]?.name !== 'VerifyCamera' ||
+      routes[index - 2]?.name !== 'TicketDetail'
+    ) {
+      return;
+    }
+
+    // 기존 내비게이션 스택을 복사한 뒤 VerifyCamera만 제거
+    const updatedRoutes = [...routes];
+    updatedRoutes.splice(index - 1, 1);
+
+    // 현재 Verify 화면과 기존 TicketDetail 화면은 유지
+    navigation.reset({
+      ...state,
+      index: index - 1,
+      routes: updatedRoutes,
+    });
+  }, [status, navigation, route.key]);
+  // ============================================================
+  // 26.12.17 수정 (한승훈)
+  // VP 검증 및 Holder DID 인증 성공 시 검증용 카메라 스택 제거
+  // ============================================================
+
   const isLoading = status !== 'DID_AUTH_SUCCESS' && status !== 'FAILED';
 
   return (

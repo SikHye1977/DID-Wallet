@@ -18,6 +18,9 @@ import {isAndroidEmulator} from '../utils/device/isAndroidEmulator';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+// 26.12.17 수정 (한승훈)
+// 원장 등록은 완료됐지만 기기 저장이 완료되지 않은 DID 관리
+const pendingRegistration = new Set<string>();
 /**
  * ============================================================
  * Android Emulator 임시 테스트 옵션
@@ -48,7 +51,8 @@ export const useProfileDid = () => {
    * Zustand Wallet Store
    * ============================================================
    */
-  const {didList, selectedDid, setDidList, setSelectedDid} = useWalletStore();
+  const {didList, selectedDid, setSelectedDid, updateDid, deleteDid} =
+    useWalletStore();
 
   const [isRegistering, setIsRegistering] = useState<boolean>(false);
 
@@ -57,8 +61,19 @@ export const useProfileDid = () => {
    * 1. DID 선택
    * ============================================================
    */
-  const handleSelectDid = (item: DidData) => {
-    setSelectedDid(item);
+  // 26.12.17 수정 (한승훈)
+  // DID 선택 저장 실패 처리
+  const handleSelectDid = async (item: DidData) => {
+    try {
+      await setSelectedDid(item);
+    } catch (error) {
+      Alert.alert(
+        'DID 선택 실패',
+        error instanceof Error
+          ? error.message
+          : 'DID 선택 정보를 저장하지 못했습니다.',
+      );
+    }
   };
 
   /**
@@ -127,7 +142,7 @@ export const useProfileDid = () => {
     creating.current = true;
     try {
       const item = await createLocalDid('Android 테스트 DID');
-      if (!useWalletStore.getState().addDid(item)) {
+      if (!(await useWalletStore.getState().addDid(item))) {
         Alert.alert('생성 실패', '이미 지갑에 있는 DID입니다.');
         return;
       }
@@ -165,6 +180,30 @@ export const useProfileDid = () => {
    *
    * RSA / HelperData가 없어도 등록을 막지 않는다.
    */
+  // ============================================================
+  // 26.12.17 수정 (한승훈)
+  // 원장 등록 완료 후 기기 등록 상태 저장
+  // ============================================================
+  const saveRegistrationStatus = async (did: string): Promise<boolean> => {
+    try {
+      await updateDid(did, {
+        isRegistered: true,
+      });
+
+      pendingRegistration.delete(did);
+
+      return true;
+    } catch {
+      pendingRegistration.add(did);
+
+      Alert.alert(
+        '기기 저장 실패',
+        '원장 등록은 완료되었지만 기기에 등록 상태를 저장하지 못했습니다. 앱을 종료하지 말고 등록 버튼을 다시 눌러 주세요.',
+      );
+
+      return false;
+    }
+  };
   const registerDid = async () => {
     if (!selectedDid) {
       Alert.alert('등록 실패', '선택된 DID가 없습니다.');
@@ -190,6 +229,20 @@ export const useProfileDid = () => {
     setIsRegistering(true);
 
     try {
+      // 26.12.17 수정 (한승훈)
+      // 이미 원장에 등록된 경우 기기 저장만 재시도
+      if (pendingRegistration.has(selectedDid.did)) {
+        const saved = await saveRegistrationStatus(selectedDid.did);
+
+        if (saved) {
+          Alert.alert(
+            '저장 완료',
+            'DID 등록 상태가 기기에 정상적으로 저장되었습니다.',
+          );
+        }
+
+        return;
+      }
       /**
        * --------------------------------------------------------
        * Indy Pool 연결
@@ -350,24 +403,15 @@ export const useProfileDid = () => {
        * Zustand 등록 상태 업데이트
        * --------------------------------------------------------
        */
-      const updatedDid: DidData = {
-        ...selectedDid,
-        isRegistered: true,
-      };
+      // ============================================================
+      // 26.12.17 수정 (한승훈)
+      // DID 목록 및 선택된 DID의 등록 상태를 함께 저장
+      // ============================================================
+      const saved = await saveRegistrationStatus(selectedDid.did);
 
-      const currentList = useWalletStore.getState().didList;
-
-      const updatedList = currentList.map(item =>
-        item.did === selectedDid.did
-          ? {
-              ...item,
-              isRegistered: true,
-            }
-          : item,
-      );
-
-      setDidList(updatedList);
-      setSelectedDid(updatedDid);
+      if (!saved) {
+        return;
+      }
 
       console.log(
         '============================================================',
@@ -410,25 +454,22 @@ export const useProfileDid = () => {
    * 4. DID 삭제
    * ============================================================
    */
+  // ============================================================
+  // 26.12.17 수정 (한승훈)
+  // DID 삭제 및 변경된 선택 상태 동시 저장
+  // ============================================================
   const removeDid = async () => {
     if (!selectedDid) {
       return;
     }
 
+    if (isRegistering || pendingRegistration.has(selectedDid.did)) {
+      Alert.alert('삭제 불가', 'DID 등록 및 기기 저장을 먼저 완료해 주세요.');
+      return;
+    }
+
     try {
-      const currentList = useWalletStore.getState().didList;
-
-      const updatedList = currentList.filter(
-        item => item.did !== selectedDid.did,
-      );
-
-      setDidList(updatedList);
-
-      /**
-       * 삭제한 DID가 selectedDid였으므로
-       * 남은 DID 중 첫 번째를 자동 선택.
-       */
-      setSelectedDid(updatedList.length > 0 ? updatedList[0] : null);
+      await deleteDid(selectedDid.did);
 
       console.log('✅ [DID Delete] DID 삭제 완료:', selectedDid.did);
 
@@ -436,7 +477,12 @@ export const useProfileDid = () => {
     } catch (error) {
       console.error('❌ [DID Delete] 삭제 실패:', error);
 
-      Alert.alert('삭제 실패', 'DID 삭제 중 오류가 발생했습니다.');
+      Alert.alert(
+        '삭제 실패',
+        error instanceof Error
+          ? error.message
+          : 'DID 삭제 중 오류가 발생했습니다.',
+      );
     }
   };
 
@@ -445,30 +491,25 @@ export const useProfileDid = () => {
    * 5. DID Alias 수정
    * ============================================================
    */
+  // ============================================================
+  // 26.12.17 수정 (한승훈)
+  // DID 별칭 변경 및 선택 상태 동시 저장
+  // ============================================================
   const updateAlias = async (newAlias: string) => {
     if (!selectedDid) {
-      return;
+      throw new Error('선택된 DID가 없습니다.');
+    }
+
+    const alias = newAlias.trim();
+
+    if (!alias) {
+      throw new Error('별칭을 입력해 주세요.');
     }
 
     try {
-      const updatedDid: DidData = {
-        ...selectedDid,
-        alias: newAlias,
-      };
-
-      const currentList = useWalletStore.getState().didList;
-
-      const updatedList = currentList.map(item =>
-        item.did === selectedDid.did
-          ? {
-              ...item,
-              alias: newAlias,
-            }
-          : item,
-      );
-
-      setDidList(updatedList);
-      setSelectedDid(updatedDid);
+      await updateDid(selectedDid.did, {
+        alias,
+      });
 
       console.log('✅ [DID Alias] 별칭 수정 완료');
     } catch (error) {

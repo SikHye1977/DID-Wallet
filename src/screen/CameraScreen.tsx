@@ -424,14 +424,29 @@ export default function CameraScreen() {
       if (!isCurrent()) {
         return;
       }
-      const added = useWalletStore.getState().addDid({
+      // ============================================================
+      // 26.12.17 수정 (한승훈)
+      // DID 저장 완료 확인 후 생성 성공 처리
+      // ============================================================
+      setStatusText('DID를 지갑에 저장하는 중...');
+
+      const added = await useWalletStore.getState().addDid({
         ...baseDid,
         rsaPublicKey: rsa.publicKey,
         helperData: feResult.helperData,
       });
+
+      if (!isCurrent()) {
+        return;
+      }
+
       if (!added) {
         throw new Error('이미 지갑에 있는 DID입니다.');
       }
+      // ============================================================
+      // 26.12.17 수정 (한승훈)
+      // DID 저장 완료 확인 후 생성 성공 처리
+      // ============================================================
 
       setStatusText('생성 완료! 프로필 화면으로 이동합니다.');
       Alert.alert(

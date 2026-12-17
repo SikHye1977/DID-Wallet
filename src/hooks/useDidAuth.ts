@@ -17,9 +17,23 @@ export const useDidAuth = (authRequestId?: string, onSuccess?: () => void) => {
   const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [progressLog, setProgressLog] = useState('대기 중...');
 
-  const handleSelectDid = (didItem: DidData) => {
-    setSelectedDid(didItem);
-    setIsModalVisible(false);
+  // ============================================================
+  // 26.12.17 수정 (한승훈)
+  // DID Auth에 사용할 DID 선택 및 저장 완료 확인
+  // ============================================================
+  const handleSelectDid = async (didItem: DidData) => {
+    try {
+      await setSelectedDid(didItem);
+
+      setIsModalVisible(false);
+    } catch (error) {
+      Alert.alert(
+        'DID 선택 실패',
+        error instanceof Error
+          ? error.message
+          : 'DID 선택 정보를 저장하지 못했습니다.',
+      );
+    }
   };
 
   const handleOneClickAuth = async () => {

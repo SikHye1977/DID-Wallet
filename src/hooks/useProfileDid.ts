@@ -11,6 +11,7 @@ import {
 
 import {DidData} from '../types/did';
 import {useWalletStore} from '../store/useWalletStore';
+import {ticketsForDid} from '../utils/VCVP/ticket';
 
 // 26.08.18
 // 에뮬레이터 테스트용
@@ -456,35 +457,87 @@ export const useProfileDid = () => {
    */
   // ============================================================
   // 26.12.17 수정 (한승훈)
-  // DID 삭제 및 변경된 선택 상태 동시 저장
+  // DID 삭제 전 확인 팝업 및 보유 티켓이 있는 DID 삭제 제한
   // ============================================================
-  const removeDid = async () => {
+  const removeDid = () => {
     if (!selectedDid) {
       return;
     }
 
-    if (isRegistering || pendingRegistration.has(selectedDid.did)) {
+    // 삭제 확인 시점의 DID 정보를 유지
+    const targetDid = selectedDid.did;
+    const targetAlias = selectedDid.alias || 'DID';
+
+    // 1. 원장 등록 중이거나 기기 저장이 완료되지 않은 경우 삭제 제한
+    if (isRegistering || pendingRegistration.has(targetDid)) {
       Alert.alert('삭제 불가', 'DID 등록 및 기기 저장을 먼저 완료해 주세요.');
+
       return;
     }
 
-    try {
-      await deleteDid(selectedDid.did);
+    // 2. 선택한 DID가 보유한 티켓 확인
+    const {vcList} = useWalletStore.getState();
 
-      console.log('✅ [DID Delete] DID 삭제 완료:', selectedDid.did);
+    const ownedTickets = ticketsForDid(vcList, targetDid);
 
-      Alert.alert('삭제 성공', '선택한 DID가 삭제되었습니다.');
-    } catch (error) {
-      console.error('❌ [DID Delete] 삭제 실패:', error);
-
+    if (ownedTickets.length > 0) {
       Alert.alert(
-        '삭제 실패',
-        error instanceof Error
-          ? error.message
-          : 'DID 삭제 중 오류가 발생했습니다.',
+        '삭제 불가',
+        `현재 DID에 보유 중인 티켓이 ${ownedTickets.length}장 있습니다.\n\n티켓을 보유한 DID는 삭제할 수 없습니다.`,
+        [
+          {
+            text: '확인',
+            style: 'default',
+          },
+        ],
       );
+
+      return;
     }
+
+    // 3. 사용자에게 DID 삭제 여부 확인
+    Alert.alert(
+      'DID 삭제 확인',
+      `'${targetAlias}'를 삭제하시겠습니까?\n\n${targetDid}\n\n삭제하면 이 기기에 저장된 DID와 개인키가 제거되며 앱에서 복구할 수 없습니다.`,
+      [
+        {
+          text: '취소',
+          style: 'cancel',
+        },
+        {
+          text: '삭제',
+          style: 'destructive',
+
+          onPress: async () => {
+            try {
+              // 4. Store에서 최신 티켓 보유 여부 재확인 후 삭제
+              await deleteDid(targetDid);
+
+              console.log('✅ [DID Delete] DID 삭제 완료:', targetDid);
+
+              Alert.alert('삭제 성공', `'${targetAlias}'가 삭제되었습니다.`);
+            } catch (error) {
+              console.error('❌ [DID Delete] 삭제 실패:', error);
+
+              Alert.alert(
+                '삭제 실패',
+                error instanceof Error
+                  ? error.message
+                  : 'DID 삭제 중 오류가 발생했습니다.',
+              );
+            }
+          },
+        },
+      ],
+      {
+        cancelable: false,
+      },
+    );
   };
+  // ============================================================
+  // 26.12.17 수정 (한승훈)
+  // DID 삭제 전 확인 팝업 및 보유 티켓이 있는 DID 삭제 제한
+  // ============================================================
 
   /**
    * ============================================================

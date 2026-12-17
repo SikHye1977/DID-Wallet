@@ -4,7 +4,12 @@ import {persist, type PersistStorage} from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {purchaserOf} from '../utils/VCVP/purchaser';
 import type {DidData} from '../types/did';
-import {isCurrentTicket, readTicket, sameOwner} from '../utils/VCVP/ticket';
+import {
+  isCurrentTicket,
+  readTicket,
+  sameOwner,
+  ticketsForDid,
+} from '../utils/VCVP/ticket';
 
 type SaveResult = 'added' | 'updated' | 'existing';
 
@@ -292,15 +297,31 @@ const createWallet: StateCreator<
           });
         }),
 
+      // ============================================================
+      // 26.12.17 수정 (한승훈)
+      // 보유 티켓이 존재하는 DID 삭제 제한
+      // ============================================================
+
       /**
        * 4. DID 삭제
        */
       deleteDid: did =>
         queueWalletChange(async () => {
-          const {didList, selectedDid} = get();
+          const {didList, selectedDid, vcList} = get();
 
+          // 삭제 요청 이후 선택된 DID가 변경되었는지 확인
           if (!sameOwner(selectedDid?.did, did)) {
             throw new Error('선택된 DID가 변경되었습니다. 다시 확인해 주세요.');
+          }
+
+          // 현재 DID가 보유한 티켓 확인
+          const ownedTickets = ticketsForDid(vcList, did);
+
+          // 티켓을 보유하고 있는 DID는 삭제할 수 없다.
+          if (ownedTickets.length > 0) {
+            throw new Error(
+              `현재 DID에 보유 중인 티켓이 ${ownedTickets.length}장 있습니다.\n\n티켓을 보유한 DID는 삭제할 수 없습니다.`,
+            );
           }
 
           const updatedList = didList.filter(item => !sameOwner(item.did, did));
@@ -309,11 +330,17 @@ const createWallet: StateCreator<
             throw new Error('삭제할 DID를 지갑에서 찾을 수 없습니다.');
           }
 
+          // DID 삭제 및 다음 DID 자동 선택
           await commit({
             didList: updatedList,
             selectedDid: updatedList[0] ?? null,
           });
         }),
+
+      // ============================================================
+      // 26.12.17 수정 (한승훈)
+      // 보유 티켓이 존재하는 DID 삭제 제한
+      // ============================================================
 
       // ============================================================
       // 26.12.17 수정 (한승훈)
